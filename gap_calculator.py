@@ -272,5 +272,3 @@ def main():
     else:
         print("❌ Failed to analyze transcript file.")
 
-if __name__ == "__main__":
-    main()

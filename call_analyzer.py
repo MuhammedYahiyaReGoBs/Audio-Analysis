@@ -3,6 +3,8 @@ import boto3
 from datetime import datetime
 from clickhouse_utils import fetch_random_calls, load_processed_calls, save_processed_calls
 from transcript_analyzer import VoiceBasedSpeakerAnalyzer
+from gap_calculator import calculate_agent_response_delays
+
 
 OUTPUT_DIR = "output"
 SUMMARY_FILE = "download_summary.txt"
@@ -29,12 +31,27 @@ def download_from_s3(bucket, key, download_path):
 
 def process_call_transcript(audio_file_path, tenant_id, call_id):
     try:
-        analyzer = VoiceBasedSpeakerAnalyzer(audio_file_path, tenant_id, call_id)
-        analyzer.run_voice_analysis(model_size="base", n_speakers=2)
+        analyzer = VoiceBasedSpeakerAnalyzer(audio_file_path)
+        speaker_turns = analyzer.run_voice_analysis(model_size="base", n_speakers=2)
+
+        if not speaker_turns:
+            return False
+
+        # After transcript is saved, get its path
+        base_filename = os.path.splitext(os.path.basename(audio_file_path))[0]
+        transcript_file = os.path.join(
+            os.path.dirname(audio_file_path),
+            f"{base_filename}_voice_based_transcript.txt"
+        )
+
+        # Run agent delay analysis
+        calculate_agent_response_delays(transcript_file)
+
         return True
     except Exception as e:
         print(f"❌ Error processing transcript for {audio_file_path}: {e}")
         return False
+
 
 def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
