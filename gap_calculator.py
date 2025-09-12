@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Gap Calculator
-Reads transcript file and calculates speech delays between segments
+Agent Response Delay Calculator
+Analyzes voice-based transcripts to calculate agent response delays
+Focuses on Customer -> Agent transitions to measure response times
 """
 
 import re
@@ -21,112 +22,8 @@ def format_timestamp(seconds):
     """Convert seconds back to timestamp string"""
     return str(timedelta(seconds=seconds))
 
-def calculate_gaps_from_file(transcript_file):
-    """Read transcript file and calculate gaps between segments"""
-    
-    if not os.path.exists(transcript_file):
-        print(f"Error: File '{transcript_file}' not found!")
-        return None
-    
-    segments = []
-    gaps = []
-    
-    try:
-        with open(transcript_file, 'r', encoding='utf-8') as f:
-            content = f.read()
-        
-        print(f"Reading transcript from: {transcript_file}")
-        print("="*60)
-        
-        # Check if it's the new voice-based format or old format
-        if "Voice-Based Speaker Analysis Transcript:" in content or "Speaker-Aligned Transcript:" in content:
-            segments = parse_voice_based_format(content)
-        else:
-            segments = parse_original_format(content)
-        
-        if not segments:
-            print("No segments found in the file")
-            return None
-        
-        print(f"Successfully parsed {len(segments)} segments")
-        
-        # Calculate gaps between segments
-        print("\n" + "="*60)
-        print("GAP ANALYSIS")
-        print("="*60)
-        
-        for i in range(1, len(segments)):
-            prev_segment = segments[i-1]
-            curr_segment = segments[i]
-            
-            gap_duration = curr_segment['start_time'] - prev_segment['end_time']
-            gap_ms = gap_duration * 1000  # Convert to milliseconds
-            
-            gap_info = {
-                'gap_number': i,
-                'prev_segment_id': prev_segment['id'],
-                'curr_segment_id': curr_segment['id'],
-                'gap_seconds': gap_duration,
-                'gap_milliseconds': gap_ms,
-                'prev_text': prev_segment['text'],
-                'curr_text': curr_segment['text'],
-                'prev_speaker': prev_segment.get('speaker', 'Unknown'),
-                'curr_speaker': curr_segment.get('speaker', 'Unknown')
-            }
-            gaps.append(gap_info)
-            
-            # Print gap information
-            speaker_info = ""
-            if 'speaker' in prev_segment and 'speaker' in curr_segment:
-                speaker_change = " [SPEAKER CHANGE]" if prev_segment['speaker'] != curr_segment['speaker'] else " [SAME SPEAKER]"
-                speaker_info = f" ({prev_segment['speaker']} -> {curr_segment['speaker']}){speaker_change}"
-            
-            print(f"Gap {i}:{speaker_info}")
-            print(f"  Between: [{prev_segment['id']}] \"{prev_segment['text'][:60]}...\"")
-            print(f"  And:     [{curr_segment['id']}] \"{curr_segment['text'][:60]}...\"")
-            print(f"  Delay:   {gap_duration:.3f} seconds ({gap_ms:.0f} ms)")
-            print()
-        
-        # Calculate statistics
-        if gaps:
-            gap_durations = [gap['gap_seconds'] for gap in gaps]
-            gap_ms_values = [gap['gap_milliseconds'] for gap in gaps]
-            
-            # Separate speaker change gaps vs same speaker gaps
-            speaker_change_gaps = [gap['gap_seconds'] for gap in gaps 
-                                 if gap.get('prev_speaker') != gap.get('curr_speaker')]
-            same_speaker_gaps = [gap['gap_seconds'] for gap in gaps 
-                               if gap.get('prev_speaker') == gap.get('curr_speaker')]
-            
-            print("="*60)
-            print("DELAY STATISTICS")
-            print("="*60)
-            print(f"Total gaps: {len(gaps)}")
-            print(f"Average delay: {sum(gap_durations)/len(gap_durations):.3f} seconds ({sum(gap_ms_values)/len(gap_ms_values):.0f} ms)")
-            print(f"Shortest delay: {min(gap_durations):.3f} seconds ({min(gap_ms_values):.0f} ms)")
-            print(f"Longest delay: {max(gap_durations):.3f} seconds ({max(gap_ms_values):.0f} ms)")
-            
-            if speaker_change_gaps:
-                print(f"\nSpeaker Change Gaps: {len(speaker_change_gaps)}")
-                print(f"  Average: {sum(speaker_change_gaps)/len(speaker_change_gaps):.3f} seconds")
-                print(f"  Min: {min(speaker_change_gaps):.3f} seconds")
-                print(f"  Max: {max(speaker_change_gaps):.3f} seconds")
-            
-            if same_speaker_gaps:
-                print(f"\nSame Speaker Gaps: {len(same_speaker_gaps)}")
-                print(f"  Average: {sum(same_speaker_gaps)/len(same_speaker_gaps):.3f} seconds")
-        
-        # Save results to file
-        save_gaps_to_file(segments, gaps, transcript_file)
-        
-        return segments, gaps
-        
-    except Exception as e:
-        print(f"Error reading transcript file: {e}")
-        return None
-
-def parse_voice_based_format(content):
-    """Parse the new voice-based transcript format"""
+def parse_voice_based_transcript(content):
+    """Parse the voice-based transcript format from audio analysis"""
     segments = []
     lines = content.split('\n')
     
@@ -135,7 +32,7 @@ def parse_voice_based_format(content):
     for line in lines:
         line = line.strip()
         
-        # Look for segment headers like: [1] 0:00:06.320000 - 0:00:10.280000 | Speaker_A
+        # Look for segment headers: [1] 0:00:06.320000 - 0:00:10.280000 | Speaker_Type
         pattern = r'\[(\d+)\]\s+(\d+:\d+:\d+\.\d+)\s+-\s+(\d+:\d+:\d+\.\d+)\s+\|\s+(.+)'
         match = re.match(pattern, line)
         
@@ -150,9 +47,11 @@ def parse_voice_based_format(content):
                 'start_time': start_time,
                 'end_time': end_time,
                 'speaker': speaker,
+                'speaker_type': speaker,  # Agent or Customer
                 'start_formatted': format_timestamp(start_time),
                 'end_formatted': format_timestamp(end_time),
-                'text': ''
+                'text': '',
+                'duration': end_time - start_time
             }
         
         # Look for text lines that start with "Text:"
@@ -164,91 +63,214 @@ def parse_voice_based_format(content):
     
     return segments
 
-def parse_original_format(content):
-    """Parse the original transcript format"""
-    segments = []
-    lines = content.split('\n')
+def calculate_agent_response_delays(transcript_file):
+    """Calculate agent response delays from customer interactions"""
     
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("Segments with timestamps"):
-            continue
-        
-        # Parse format: [1] 0:00:04.660000 - 0:00:05.100000:  Hello.
-        pattern = r'\[(\d+)\]\s+(\d+:\d+:\d+\.\d+)\s+-\s+(\d+:\d+:\d+\.\d+):\s+(.+)'
-        match = re.match(pattern, line)
-        
-        if match:
-            segment_id = int(match.group(1))
-            start_time = parse_timestamp(match.group(2))
-            end_time = parse_timestamp(match.group(3))
-            text = match.group(4).strip()
-            
-            segment = {
-                'id': segment_id,
-                'start_time': start_time,
-                'end_time': end_time,
-                'text': text,
-                'start_formatted': format_timestamp(start_time),
-                'end_formatted': format_timestamp(end_time)
-            }
-            segments.append(segment)
-    
-    return segments
-
-def save_gaps_to_file(segments, gaps, original_file):
-    """Save gap analysis to a text file"""
-    base_name = os.path.splitext(original_file)[0]
-    gaps_file = f"{base_name}_gaps.txt"
+    if not os.path.exists(transcript_file):
+        print(f"❌ Error: File '{transcript_file}' not found!")
+        return None
     
     try:
-        with open(gaps_file, 'w', encoding='utf-8') as f:
-            f.write("SPEECH GAP ANALYSIS REPORT\n")
-            f.write("="*50 + "\n\n")
-            
-            f.write("DETAILED GAP INFORMATION:\n")
-            f.write("-"*30 + "\n")
-            
-            for gap in gaps:
-                f.write(f"Gap {gap['gap_number']}:\n")
-                f.write(f"  Previous: [{gap['prev_segment_id']}] \"{gap['prev_text']}\"\n")
-                f.write(f"  Next:     [{gap['curr_segment_id']}] \"{gap['curr_text']}\"\n")
-                f.write(f"  Delay:    {gap['gap_seconds']:.3f} seconds ({gap['gap_milliseconds']:.0f} ms)\n")
-                f.write("\n")
-            
-            if gaps:
-                gap_durations = [gap['gap_seconds'] for gap in gaps]
-                gap_ms_values = [gap['gap_milliseconds'] for gap in gaps]
-                
-                f.write("SUMMARY STATISTICS:\n")
-                f.write("-"*20 + "\n")
-                f.write(f"Total gaps: {len(gaps)}\n")
-                f.write(f"Average delay: {sum(gap_durations)/len(gap_durations):.3f} seconds ({sum(gap_ms_values)/len(gap_ms_values):.0f} ms)\n")
-                f.write(f"Shortest delay: {min(gap_durations):.3f} seconds ({min(gap_ms_values):.0f} ms)\n")
-                f.write(f"Longest delay: {max(gap_durations):.3f} seconds ({max(gap_ms_values):.0f} ms)\n")
+        with open(transcript_file, 'r', encoding='utf-8') as f:
+            content = f.read()
         
-        print(f"Gap analysis saved to: {gaps_file}")
+        print(f"📄 Reading transcript from: {transcript_file}")
+        print("="*80)
+        
+        # Parse voice-based transcript
+        segments = parse_voice_based_transcript(content)
+        
+        if not segments:
+            print("❌ No segments found in the file")
+            return None
+        
+        print(f"✅ Successfully parsed {len(segments)} segments")
+        
+        # Find Customer -> Agent transitions (agent response delays)
+        agent_delays = []
+        all_transitions = []
+        
+        print("\n" + "="*80)
+        print("🎯 AGENT RESPONSE DELAY ANALYSIS")
+        print("="*80)
+        
+        for i in range(1, len(segments)):
+            prev_segment = segments[i-1]
+            curr_segment = segments[i]
+            
+            gap_duration = curr_segment['start_time'] - prev_segment['end_time']
+            gap_ms = gap_duration * 1000
+            
+            transition_info = {
+                'gap_number': i,
+                'prev_segment_id': prev_segment['id'],
+                'curr_segment_id': curr_segment['id'],
+                'prev_speaker': prev_segment['speaker'],
+                'curr_speaker': curr_segment['speaker'],
+                'gap_seconds': gap_duration,
+                'gap_milliseconds': gap_ms,
+                'prev_text': prev_segment['text'],
+                'curr_text': curr_segment['text'],
+                'transition_type': f"{prev_segment['speaker']} → {curr_segment['speaker']}"
+            }
+            
+            all_transitions.append(transition_info)
+            
+            # Focus on Customer -> Agent transitions (agent response delays)
+            if (prev_segment['speaker'].lower() == 'customer' and 
+                curr_segment['speaker'].lower() == 'agent'):
+                
+                agent_delays.append(transition_info)
+                
+                print(f"🔄 Agent Response Delay #{len(agent_delays)}:")
+                print(f"   Customer: [{prev_segment['id']}] \"{prev_segment['text'][:60]}{'...' if len(prev_segment['text']) > 60 else ''}\"")
+                print(f"   Agent:    [{curr_segment['id']}] \"{curr_segment['text'][:60]}{'...' if len(curr_segment['text']) > 60 else ''}\"")
+                print(f"   ⏱️  Response Time: {gap_duration:.3f} seconds ({gap_ms:.0f} ms)")
+                
+                # Highlight delays over 1200ms
+                if gap_ms > 1200:
+                    print(f"   🚨 HIGH DELAY - Above 1200ms threshold!")
+                
+                print()
+        
+        if not agent_delays:
+            print("⚠️  No Customer -> Agent transitions found!")
+            return None
+        
+        # Calculate agent response statistics
+        delay_durations = [delay['gap_seconds'] for delay in agent_delays]
+        delay_ms_values = [delay['gap_milliseconds'] for delay in agent_delays]
+        
+        # Find delays above 1200ms
+        high_delays = [delay for delay in agent_delays if delay['gap_milliseconds'] > 1200]
+        high_delay_count = len(high_delays)
+        
+        # Find maximum delay
+        max_delay_info = max(agent_delays, key=lambda x: x['gap_seconds'])
+        
+        print("="*80)
+        print("📊 AGENT RESPONSE DELAY STATISTICS")
+        print("="*80)
+        print(f"Total Customer → Agent transitions: {len(agent_delays)}")
+        print(f"Average agent response time: {sum(delay_durations)/len(delay_durations):.3f} seconds ({sum(delay_ms_values)/len(delay_ms_values):.0f} ms)")
+        print(f"Fastest agent response: {min(delay_durations):.3f} seconds ({min(delay_ms_values):.0f} ms)")
+        print(f"Slowest agent response: {max(delay_durations):.3f} seconds ({max(delay_ms_values):.0f} ms)")
+        print()
+        
+        print("🎯 KEY METRICS:")
+        print(f"📈 Maximum Response Delay: {max_delay_info['gap_seconds']:.3f} seconds ({max_delay_info['gap_milliseconds']:.0f} ms)")
+        print(f"   └─ After Customer: \"{max_delay_info['prev_text'][:80]}{'...' if len(max_delay_info['prev_text']) > 80 else ''}\"")
+        print(f"   └─ Agent Response: \"{max_delay_info['curr_text'][:80]}{'...' if len(max_delay_info['curr_text']) > 80 else ''}\"")
+        print()
+        
+        print(f"🚨 High Delays (>1200ms): {high_delay_count} out of {len(agent_delays)} responses ({(high_delay_count/len(agent_delays)*100):.1f}%)")
+        
+        if high_delays:
+            print("\n📋 Detailed High Delay List:")
+            for i, delay in enumerate(high_delays, 1):
+                print(f"   {i}. Response #{delay['gap_number']}: {delay['gap_seconds']:.3f}s ({delay['gap_milliseconds']:.0f}ms)")
+                print(f"      Customer: \"{delay['prev_text'][:50]}{'...' if len(delay['prev_text']) > 50 else ''}\"")
+                print()
+        
+        # Save detailed report
+        save_agent_delay_report(agent_delays, high_delays, max_delay_info, transcript_file)
+        
+        return {
+            'agent_delays': agent_delays,
+            'high_delays': high_delays,
+            'max_delay': max_delay_info,
+            'all_transitions': all_transitions,
+            'statistics': {
+                'total_agent_responses': len(agent_delays),
+                'average_delay_seconds': sum(delay_durations)/len(delay_durations),
+                'average_delay_ms': sum(delay_ms_values)/len(delay_ms_values),
+                'max_delay_seconds': max(delay_durations),
+                'max_delay_ms': max(delay_ms_values),
+                'min_delay_seconds': min(delay_durations),
+                'min_delay_ms': min(delay_ms_values),
+                'high_delay_count': high_delay_count,
+                'high_delay_percentage': (high_delay_count/len(agent_delays)*100)
+            }
+        }
         
     except Exception as e:
-        print(f"Error saving gaps file: {e}")
+        print(f"❌ Error analyzing transcript: {e}")
+        return None
+
+def save_agent_delay_report(agent_delays, high_delays, max_delay_info, original_file):
+    """Save agent delay analysis report"""
+    base_name = os.path.splitext(original_file)[0]
+    report_file = f"{base_name}_agent_delay_report.txt"
+    
+    try:
+        with open(report_file, 'w', encoding='utf-8') as f:
+            f.write("AGENT RESPONSE DELAY ANALYSIS REPORT\n")
+            f.write("="*60 + "\n\n")
+            
+            f.write("🎯 EXECUTIVE SUMMARY:\n")
+            f.write("-"*30 + "\n")
+            f.write(f"Total Agent Responses Analyzed: {len(agent_delays)}\n")
+            f.write(f"High Delays (>1200ms): {len(high_delays)}\n")
+            f.write(f"Maximum Response Delay: {max_delay_info['gap_seconds']:.3f}s ({max_delay_info['gap_milliseconds']:.0f}ms)\n\n")
+            
+            if agent_delays:
+                delay_durations = [d['gap_seconds'] for d in agent_delays]
+                delay_ms_values = [d['gap_milliseconds'] for d in agent_delays]
+                
+                f.write("📊 DETAILED STATISTICS:\n")
+                f.write("-"*25 + "\n")
+                f.write(f"Average Response Time: {sum(delay_durations)/len(delay_durations):.3f}s ({sum(delay_ms_values)/len(delay_ms_values):.0f}ms)\n")
+                f.write(f"Fastest Response: {min(delay_durations):.3f}s ({min(delay_ms_values):.0f}ms)\n")
+                f.write(f"Slowest Response: {max(delay_durations):.3f}s ({max(delay_ms_values):.0f}ms)\n")
+                f.write(f"High Delay Rate: {len(high_delays)/len(agent_delays)*100:.1f}%\n\n")
+            
+            f.write("🔄 ALL AGENT RESPONSE DELAYS:\n")
+            f.write("-"*35 + "\n")
+            
+            for i, delay in enumerate(agent_delays, 1):
+                status = "🚨 HIGH" if delay['gap_milliseconds'] > 1200 else "✅ Normal"
+                f.write(f"{i}. Response Time: {delay['gap_seconds']:.3f}s ({delay['gap_milliseconds']:.0f}ms) - {status}\n")
+                f.write(f"   Customer: \"{delay['prev_text']}\"\n")
+                f.write(f"   Agent:    \"{delay['curr_text']}\"\n")
+                f.write(f"   Segments: [{delay['prev_segment_id']}] → [{delay['curr_segment_id']}]\n\n")
+            
+            if high_delays:
+                f.write("🚨 HIGH DELAYS SUMMARY (>1200ms):\n")
+                f.write("-"*40 + "\n")
+                for i, delay in enumerate(high_delays, 1):
+                    f.write(f"{i}. {delay['gap_seconds']:.3f}s ({delay['gap_milliseconds']:.0f}ms)\n")
+                    f.write(f"   After: \"{delay['prev_text'][:100]}{'...' if len(delay['prev_text']) > 100 else ''}\"\n\n")
+        
+        print(f"💾 Detailed report saved to: {report_file}")
+        
+    except Exception as e:
+        print(f"❌ Error saving report: {e}")
 
 def main():
     """Main function"""
     if len(sys.argv) != 2:
-        print("Usage: python gap_calculator.py <transcript_file.txt>")
-        print("Example: python gap_calculator.py audio_transcript.txt")
+        print("Usage: python agent_delay_calculator.py <voice_based_transcript.txt>")
+        print("Example: python agent_delay_calculator.py audio_voice_based_transcript.txt")
         sys.exit(1)
     
     transcript_file = sys.argv[1]
     
-    # Calculate gaps
-    result = calculate_gaps_from_file(transcript_file)
+    print("🎯 Agent Response Delay Calculator")
+    print("="*50)
+    print("Analyzing Customer → Agent transition delays...")
+    print()
+    
+    # Calculate agent response delays
+    result = calculate_agent_response_delays(transcript_file)
     
     if result:
-        segments, gaps = result
-        print(f"\nAnalysis complete! Found {len(gaps)} gaps between {len(segments)} segments.")
+        stats = result['statistics']
+        print(f"\n✅ Analysis Complete!")
+        print(f"📊 Found {stats['total_agent_responses']} agent responses")
+        print(f"🚨 {stats['high_delay_count']} delays above 1200ms ({stats['high_delay_percentage']:.1f}%)")
+        print(f"📈 Maximum delay: {stats['max_delay_seconds']:.3f}s ({stats['max_delay_ms']:.0f}ms)")
     else:
-        print("Failed to analyze transcript file.")
+        print("❌ Failed to analyze transcript file.")
 
 if __name__ == "__main__":
     main()

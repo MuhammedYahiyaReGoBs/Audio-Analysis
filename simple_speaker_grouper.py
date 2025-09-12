@@ -209,6 +209,85 @@ class VoiceBasedSpeakerAnalyzer:
         
         return grouped_turns
     
+    def identify_agent_vs_customer(self, speaker_turns):
+        """Identify which speaker is the agent based on content patterns"""
+        import re
+        
+        # Common agent introduction patterns
+        agent_patterns = [
+            r"hi,?\s*this\s+is\s+\w+\s+from",  # "Hi, this is [name] from"
+            r"hello,?\s*this\s+is\s+\w+\s+from",  # "Hello, this is [name] from"
+            r"good\s+(morning|afternoon|evening),?\s*this\s+is\s+\w+",  # "Good morning, this is [name]"
+            r"my\s+name\s+is\s+\w+.*from",  # "My name is [name] from"
+            r"calling\s+from",  # "calling from"
+            r"representing",  # "representing"
+            r"insurancemarket",  # specific company name
+            r"insurance\s+(company|group|agency)",
+            r"thank\s+you\s+for\s+calling",
+            r"how\s+can\s+I\s+(help|assist)\s+you",
+            r"customer\s+(service|support|happiness)",
+            r"comprehensive\s+plans?",
+            r"quotes?\s+(for\s+)?you",
+            r"motor\s+insurance\s+quotes",
+            r"let\s+me\s+(walk|guide)\s+you\s+through",
+            r"would\s+you\s+like\s+me\s+to",
+            r"I\s+recommend",
+            r"dirums",  # currency mentioned by agent
+            r"coverage",
+            r"policy|policies",
+            r"I'm\s+calling\s+about",
+            r"alfred",  # customer service reference
+            r"800\s+alfred"
+        ]
+        
+        # Score each speaker based on agent-like language
+        speaker_scores = {}
+        
+        for turn in speaker_turns:
+            speaker = turn['speaker']
+            text = turn['text'].lower()
+            
+            if speaker not in speaker_scores:
+                speaker_scores[speaker] = 0
+            
+            # Check for agent patterns
+            for pattern in agent_patterns:
+                if re.search(pattern, text):
+                    speaker_scores[speaker] += 1
+            
+            # Additional scoring based on text length (agents typically talk more)
+            word_count = len(text.split())
+            if word_count > 50:  # Long explanations are typically from agents
+                speaker_scores[speaker] += 0.5
+            
+            # Check for typical agent responses
+            if any(phrase in text for phrase in ['certainly', 'absolutely', 'of course', 'let me check']):
+                speaker_scores[speaker] += 0.3
+        
+        # Determine who is the agent
+        if not speaker_scores:
+            # Fallback: assume first speaker is agent
+            agent_speaker = speaker_turns[0]['speaker'] if speaker_turns else None
+        else:
+            agent_speaker = max(speaker_scores, key=speaker_scores.get)
+        
+        print(f"\nSpeaker identification scores: {speaker_scores}")
+        print(f"Identified agent: {agent_speaker}")
+        
+        # Relabel speakers
+        relabeled_turns = []
+        for turn in speaker_turns:
+            new_turn = turn.copy()
+            if turn['speaker'] == agent_speaker:
+                new_turn['speaker'] = 'Agent'
+                new_turn['speaker_type'] = 'Agent'
+            else:
+                new_turn['speaker'] = 'Customer'  
+                new_turn['speaker_type'] = 'Customer'
+            relabeled_turns.append(new_turn)
+        
+        return relabeled_turns
+    
     def calculate_speaker_turn_gaps(self, speaker_turns):
         """Calculate gaps between speaker turns"""
         gaps = []
@@ -293,6 +372,9 @@ class VoiceBasedSpeakerAnalyzer:
         
         # Group consecutive segments from same speaker
         speaker_turns = self.group_consecutive_speaker_segments(speaker_segments)
+        
+        # Identify agent vs customer based on content patterns
+        speaker_turns = self.identify_agent_vs_customer(speaker_turns)
         
         # Calculate gaps
         gaps = self.calculate_speaker_turn_gaps(speaker_turns)
